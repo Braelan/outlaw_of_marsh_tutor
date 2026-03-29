@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Outlaws of the Marsh Reader</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Noto+Serif+SC:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <p class="eyebrow">Chinese Study Reader</p>
+          <h1>Outlaws of the Marsh</h1>
+          <p class="muted">Original illustrated PDF, chapter text, pinyin, English, bookmarking, and resumable narration.</p>
+        </div>
+
+        <div class="sidebar-section">
+          <button id="resume-bookmark" class="secondary-button" type="button">Resume Bookmark</button>
+          <button id="save-bookmark" class="secondary-button" type="button">Save Bookmark</button>
+        </div>
+
+        <div class="sidebar-section toggles">
+          <label class="toggle-card">
+            <input id="toggle-pinyin" type="checkbox" />
+            <span>Show pinyin</span>
+          </label>
+          <label class="toggle-card">
+            <input id="toggle-english" type="checkbox" />
+            <span>Show English</span>
+          </label>
+        </div>
+
+        <div class="sidebar-section audio-panel">
+          <div class="audio-row">
+            <button id="audio-play" class="primary-button" type="button">Play</button>
+            <button id="audio-pause" class="secondary-button" type="button">Pause</button>
+            <button id="audio-stop" class="secondary-button" type="button">Stop</button>
+          </div>
+          <p id="audio-status" class="muted">Narration is idle.</p>
+        </div>
+
+        <div class="sidebar-section">
+          <h2>Chapters</h2>
+          <div id="chapter-list" class="chapter-list"></div>
+        </div>
+      </aside>
+
+      <main class="reader">
+        <section class="reader-header">
+          <div>
+            <p class="eyebrow">Current Reading</p>
+            <h2 id="chapter-title">Loading…</h2>
+          </div>
+          <div id="chapter-meta" class="muted"></div>
+        </section>
+
+        <section class="reader-body">
+          <div id="story-panel" class="story-panel">
+            <div id="loading-state" class="loading">Loading chapter text…</div>
+            <article id="story-content" class="story-content" hidden></article>
+            <section id="vocab-section" class="vocab-section" hidden>
+              <div class="section-heading">
+                <p class="eyebrow">Chapter Review</p>
+                <h3>Key Vocabulary</h3>
+              </div>
+              <div id="vocab-grid" class="vocab-grid"></div>
+            </section>
+          </div>
+
+          <aside class="art-panel">
+            <div class="section-heading">
+              <p class="eyebrow">Original Book</p>
+              <h3>Illustrated PDF</h3>
+            </div>
+            <div class="pdf-controls">
+              <button id="pdf-prev" class="secondary-button" type="button">Prev Page</button>
+              <span id="pdf-page-label">Page 1</span>
+              <button id="pdf-next" class="secondary-button" type="button">Next Page</button>
+            </div>
+            <iframe id="pdf-frame" title="Original illustrated PDF"></iframe>
+          </aside>
+        </section>
+      </main>
+    </div>
+
+    <template id="paragraph-template">
+      <section class="paragraph-block">
+        <div class="translation" hidden></div>
+        <p class="hanzi-line"></p>
+      </section>
+    </template>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
