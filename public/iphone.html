@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#7f2d1d" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Marsh Reader" />
+    <title>Outlaws of the Marsh for iPhone</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Noto+Serif+SC:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/iphone.css" />
+    <script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Hosted Mobile Reader</p>
+          <h1>Outlaws of the Marsh</h1>
+        </div>
+        <button id="open-settings" class="icon-button" type="button" aria-label="Open settings">
+          Aa
+        </button>
+      </header>
+
+      <section class="hero-card">
+        <p class="hero-copy">
+          Single-column reading for iPhone with pinyin, English, bookmarks, narration, and quick access to the original illustrated book.
+        </p>
+        <div class="hero-actions">
+          <button id="open-chapters" class="secondary-button" type="button">Chapters</button>
+          <button id="save-bookmark" class="secondary-button" type="button">Save</button>
+          <button id="resume-bookmark" class="primary-button" type="button">Resume</button>
+        </div>
+      </section>
+
+      <main class="content-stack">
+        <section class="chapter-card">
+          <div class="section-header">
+            <div>
+              <p class="eyebrow">Current Reading</p>
+              <h2 id="chapter-title">Loading...</h2>
+            </div>
+            <button id="open-pdf" class="secondary-button compact" type="button">Open Book</button>
+          </div>
+          <p id="chapter-meta" class="muted">Connecting...</p>
+          <div id="loading-state" class="loading">Loading chapter text...</div>
+          <article id="story-content" class="story-content" hidden></article>
+        </section>
+
+        <section id="vocab-section" class="info-card" hidden>
+          <div class="section-header tight">
+            <div>
+              <p class="eyebrow">Chapter Review</p>
+              <h3>Key Vocabulary</h3>
+            </div>
+          </div>
+          <div id="vocab-grid" class="vocab-grid"></div>
+        </section>
+
+        <section class="info-card book-card">
+          <div class="section-header tight">
+            <div>
+              <p class="eyebrow">Original Book</p>
+              <h3>PDF Jump</h3>
+            </div>
+          </div>
+          <div class="pdf-controls">
+            <button id="pdf-prev" class="secondary-button compact" type="button">-</button>
+            <span id="pdf-page-label">Page 1</span>
+            <button id="pdf-next" class="secondary-button compact" type="button">+</button>
+            <button id="open-pdf-inline" class="primary-button compact" type="button">Open PDF</button>
+          </div>
+        </section>
+      </main>
+
+      <div id="chapter-sheet" class="sheet" hidden>
+        <div class="sheet-backdrop" data-close-sheet="chapter"></div>
+        <section class="sheet-panel">
+          <div class="sheet-header">
+            <h3>Chapters</h3>
+            <button class="icon-button" type="button" data-close-sheet="chapter">Close</button>
+          </div>
+          <div id="chapter-list" class="chapter-list"></div>
+        </section>
+      </div>
+
+      <div id="settings-sheet" class="sheet" hidden>
+        <div class="sheet-backdrop" data-close-sheet="settings"></div>
+        <section class="sheet-panel">
+          <div class="sheet-header">
+            <h3>Reading Options</h3>
+            <button class="icon-button" type="button" data-close-sheet="settings">Close</button>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle-card">
+              <input id="toggle-pinyin" type="checkbox" />
+              <span>Show pinyin</span>
+            </label>
+            <label class="toggle-card">
+              <input id="toggle-english" type="checkbox" />
+              <span>Show summary English</span>
+            </label>
+            <label class="toggle-card">
+              <input id="toggle-gloss" type="checkbox" />
+              <span>Show word gloss</span>
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <nav class="audio-dock">
+        <button id="audio-prev-chapter" class="secondary-button compact" type="button">Prev</button>
+        <button id="audio-play" class="primary-button compact" type="button">Play</button>
+        <button id="audio-pause" class="secondary-button compact" type="button">Pause</button>
+        <button id="audio-stop" class="secondary-button compact" type="button">Stop</button>
+        <button id="audio-next-chapter" class="secondary-button compact" type="button">Next</button>
+      </nav>
+      <p id="audio-status" class="audio-status">Narration is idle.</p>
+    </div>
+
+    <template id="paragraph-template">
+      <section class="paragraph-block">
+        <div class="translation" hidden></div>
+        <p class="hanzi-line"></p>
+      </section>
+    </template>
+
+    <script type="module" src="/iphone.js"></script>
+  </body>
+</html>

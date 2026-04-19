@@ -51,28 +51,36 @@ function sendText(res, status, text, contentType = "text/plain; charset=utf-8") 
 
 async function serveStatic(req, res, pathname) {
   const safePath = pathname === "/" ? "/index.html" : pathname;
-  const filePath = path.normalize(path.join(publicDir, safePath));
+  const candidatePaths = [safePath];
 
-  if (!filePath.startsWith(publicDir)) {
-    sendText(res, 403, "Forbidden");
-    return;
+  if (!path.extname(safePath)) {
+    candidatePaths.push(`${safePath}.html`);
+    candidatePaths.push(path.join(safePath, "index.html"));
   }
 
-  try {
-    const fileStat = await stat(filePath);
-    if (!fileStat.isFile()) {
-      sendText(res, 404, "Not found");
+  for (const candidate of candidatePaths) {
+    const filePath = path.normalize(path.join(publicDir, candidate));
+    if (!filePath.startsWith(publicDir)) {
+      sendText(res, 403, "Forbidden");
       return;
     }
 
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = mimeTypes[ext] || "application/octet-stream";
-    const data = await readFile(filePath);
-    res.writeHead(200, { "Content-Type": contentType });
-    res.end(data);
-  } catch {
-    sendText(res, 404, "Not found");
+    try {
+      const fileStat = await stat(filePath);
+      if (!fileStat.isFile()) {
+        continue;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = mimeTypes[ext] || "application/octet-stream";
+      const data = await readFile(filePath);
+      res.writeHead(200, { "Content-Type": contentType });
+      res.end(data);
+      return;
+    } catch {}
   }
+
+  sendText(res, 404, "Not found");
 }
 
 async function serveWorkspaceFile(res, relativePath) {
@@ -274,6 +282,11 @@ const server = createServer(async (req, res) => {
         pdfFile,
         title: "Outlaws of the Marsh Study Reader"
       });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/health") {
+      sendJson(res, 200, { ok: true });
       return;
     }
 

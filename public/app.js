@@ -3,12 +3,17 @@ const appState = {
   activeChapter: null,
   chapterContent: null,
   chapterTranslations: new Map(),
+  pendingSummaryIndexes: new Set(),
   vocabulary: [],
+  wordGlosses: new Map(),
+  missingGlosses: new Set(),
   bookInfo: null,
   pdfPage: 1,
   settings: loadJson("wm-settings", {
     showPinyin: true,
-    showEnglish: false
+    showEnglish: false,
+    showGloss: false,
+    showHover: true
   }),
   bookmark: loadJson("wm-bookmark", null),
   audio: loadJson("wm-audio", {
@@ -20,8 +25,19 @@ const appState = {
     sentences: [],
     index: 0,
     activeUtterance: null,
-    stopped: false
-  }
+    stopped: false,
+    activeSentenceIndex: -1,
+    activeCharIndex: -1,
+    activeParagraphIndex: -1,
+    charTimer: null,
+    charTimerStartedAt: 0,
+    sentenceDurationMs: 0
+  },
+  paragraphObserver: null,
+  glossQueue: new Set(),
+  glossFlushTimer: null,
+  summaryQueue: new Set(),
+  summaryFlushTimer: null
 };
 
 const elements = {
@@ -34,11 +50,15 @@ const elements = {
   vocabGrid: document.querySelector("#vocab-grid"),
   togglePinyin: document.querySelector("#toggle-pinyin"),
   toggleEnglish: document.querySelector("#toggle-english"),
+  toggleGloss: document.querySelector("#toggle-gloss"),
+  toggleHover: document.querySelector("#toggle-hover"),
   saveBookmark: document.querySelector("#save-bookmark"),
   resumeBookmark: document.querySelector("#resume-bookmark"),
+  audioPrevChapter: document.querySelector("#audio-prev-chapter"),
   audioPlay: document.querySelector("#audio-play"),
   audioPause: document.querySelector("#audio-pause"),
   audioStop: document.querySelector("#audio-stop"),
+  audioNextChapter: document.querySelector("#audio-next-chapter"),
   audioStatus: document.querySelector("#audio-status"),
   pdfFrame: document.querySelector("#pdf-frame"),
   pdfPrev: document.querySelector("#pdf-prev"),
@@ -55,6 +75,8 @@ let db = null;
 
 elements.togglePinyin.checked = appState.settings.showPinyin;
 elements.toggleEnglish.checked = appState.settings.showEnglish;
+elements.toggleGloss.checked = appState.settings.showGloss;
+elements.toggleHover.checked = appState.settings.showHover;
 
 init().catch((error) => {
   elements.loadingState.textContent = `Failed to initialize reader: ${error.message}`;
@@ -89,12 +111,22 @@ function bindEvents() {
     appState.settings.showEnglish = elements.toggleEnglish.checked;
     persistJson("wm-settings", appState.settings);
     if (appState.settings.showEnglish) {
-      try {
-        await ensureTranslations();
-      } catch {
-        elements.chapterMeta.textContent = `${appState.chapterContent?.paragraphs?.length || 0} reading sections · English unavailable`;
-      }
+      scheduleVisibleSummaryLoad();
     }
+    renderChapterContent();
+  });
+
+  elements.toggleGloss.addEventListener("change", async () => {
+    appState.settings.showGloss = elements.toggleGloss.checked;
+    persistJson("wm-settings", appState.settings);
+    if (appState.settings.showGloss) scheduleVisibleGlossLoad();
+    renderChapterContent();
+  });
+
+  elements.toggleHover.addEventListener("change", async () => {
+    appState.settings.showHover = elements.toggleHover.checked;
+    persistJson("wm-settings", appState.settings);
+    if (appState.settings.showHover) scheduleVisibleGlossLoad();
     renderChapterContent();
   });
 
@@ -112,6 +144,8 @@ function bindEvents() {
   elements.audioPlay.addEventListener("click", startNarration);
   elements.audioPause.addEventListener("click", pauseNarration);
   elements.audioStop.addEventListener("click", stopNarration);
+  elements.audioPrevChapter.addEventListener("click", () => skipNarrationChapter(-1));
+  elements.audioNextChapter.addEventListener("click", () => skipNarrationChapter(1));
 
   elements.pdfPrev.addEventListener("click", () => {
     appState.pdfPage = Math.max(1, appState.pdfPage - 1);
@@ -127,6 +161,14 @@ function bindEvents() {
 
   window.addEventListener("beforeunload", () => {
     persistAudioState();
+  });
+
+  window.addEventListener("scroll", () => {
+    scheduleVisibleGlossLoad();
+  });
+
+  window.addEventListener("resize", () => {
+    scheduleVisibleGlossLoad();
   });
 }
 
@@ -146,6 +188,18 @@ async function loadChapter(slug) {
 
   appState.activeChapter = appState.chapters.find((entry) => entry.slug === slug) || chapter;
   appState.chapterContent = chapter;
+  appState.missingGlosses = new Set();
+  appState.pendingSummaryIndexes = new Set();
+  appState.glossQueue = new Set();
+  appState.summaryQueue = new Set();
+  if (appState.glossFlushTimer) {
+    clearTimeout(appState.glossFlushTimer);
+    appState.glossFlushTimer = null;
+  }
+  if (appState.summaryFlushTimer) {
+    clearTimeout(appState.summaryFlushTimer);
+    appState.summaryFlushTimer = null;
+  }
   elements.chapterTitle.textContent = chapter.title;
   elements.chapterMeta.textContent = `${chapter.paragraphs.length} reading sections`;
   renderChapterList();
@@ -157,15 +211,12 @@ async function loadChapter(slug) {
     saveBookmark();
   }
 
-  if (appState.settings.showEnglish) {
-    ensureTranslations()
-      .then(() => renderChapterContent())
-      .catch(() => {
-        elements.chapterMeta.textContent = `${chapter.paragraphs.length} reading sections · English unavailable`;
-      });
-  } else {
-    appState.chapterTranslations = new Map();
-  }
+  await loadTranslationCache();
+
+  await loadGlossCache();
+  setupParagraphObserver();
+  scheduleVisibleGlossLoad();
+  scheduleVisibleSummaryLoad();
 
   ensureVocabulary()
     .then(() => renderVocabulary())
@@ -206,59 +257,117 @@ function renderChapterContent() {
   appState.chapterContent.paragraphs.forEach((paragraph, index) => {
     const fragment = elements.paragraphTemplate.content.cloneNode(true);
     const block = fragment.querySelector(".paragraph-block");
-    const translation = fragment.querySelector(".translation");
-    const hanziLine = fragment.querySelector(".hanzi-line");
-
     block.dataset.index = String(index);
-    if (
-      appState.bookmark?.chapterSlug === appState.chapterContent.slug &&
-      appState.bookmark?.paragraphIndex === index
-    ) {
-      block.classList.add("bookmarked");
-    }
-
     block.addEventListener("click", () => {
       saveBookmark(index);
       renderChapterContent();
     });
-
-    const translatedText = appState.chapterTranslations.get(index);
-    if (appState.settings.showEnglish && translatedText) {
-      translation.hidden = false;
-      translation.textContent = translatedText;
-    }
-
-    if (appState.settings.showPinyin) {
-      hanziLine.appendChild(renderRubyParagraph(paragraph));
-    } else {
-      hanziLine.textContent = paragraph;
-    }
-
+    renderParagraphBlock(block, paragraph, index);
     elements.storyContent.appendChild(fragment);
   });
 
   renderVocabulary();
   restoreParagraphPosition();
+  setupParagraphObserver();
+  scheduleVisibleGlossLoad();
+  scheduleVisibleSummaryLoad();
 }
 
-function renderRubyParagraph(paragraph) {
+function renderParagraphBlock(block, paragraph, index) {
+  const translation = block.querySelector(".translation");
+  const hanziLine = block.querySelector(".hanzi-line");
+
+  if (
+    appState.bookmark?.chapterSlug === appState.chapterContent.slug &&
+    appState.bookmark?.paragraphIndex === index
+  ) {
+    block.classList.add("bookmarked");
+  } else {
+    block.classList.remove("bookmarked");
+  }
+
+  const translatedText = appState.chapterTranslations.get(index);
+  if (appState.settings.showEnglish && translatedText) {
+    translation.hidden = false;
+    translation.textContent = translatedText;
+  } else {
+    translation.hidden = true;
+    translation.textContent = "";
+  }
+
+  hanziLine.innerHTML = "";
+  hanziLine.appendChild(renderAnnotatedParagraph(paragraph, index));
+}
+
+function renderAnnotatedParagraph(paragraph, paragraphIndex) {
   const wrapper = document.createDocumentFragment();
+  let offset = 0;
   for (const { segment } of segmentText(paragraph)) {
     if (!/[\u3400-\u9fff]/.test(segment)) {
       wrapper.append(document.createTextNode(segment));
+      offset += segment.length;
       continue;
     }
 
-    const ruby = document.createElement("ruby");
-    ruby.className = "ruby-word";
-    ruby.textContent = segment;
-
-    const rt = document.createElement("rt");
-    rt.textContent = toPinyin(segment);
-    ruby.appendChild(rt);
-    wrapper.appendChild(ruby);
+    wrapper.appendChild(buildTokenNode(segment, paragraphIndex, offset));
+    offset += segment.length;
   }
   return wrapper;
+}
+
+function buildTokenNode(segment, paragraphIndex, segmentOffset) {
+  const gloss = appState.wordGlosses.get(segment) || "";
+  const showPinyin = appState.settings.showPinyin;
+  const showGloss = appState.settings.showGloss;
+  const showHover = appState.settings.showHover && !!gloss;
+
+  const group = document.createElement("span");
+  group.className = "token-group";
+
+  if (showHover) {
+    group.classList.add("hover-enabled");
+    group.dataset.tooltip = `${segment}: ${gloss}`;
+  }
+
+  const annotation = document.createElement("span");
+  annotation.className = "token-annotation";
+
+  if (showGloss) {
+    const glossEl = document.createElement("span");
+    glossEl.className = "token-gloss";
+    glossEl.textContent = gloss || "...";
+    annotation.appendChild(glossEl);
+  }
+
+  if (showPinyin) {
+    const pinyinEl = document.createElement("span");
+    pinyinEl.className = "token-pinyin";
+    pinyinEl.textContent = toPinyin(segment);
+    annotation.appendChild(pinyinEl);
+  }
+
+  if (showGloss || showPinyin) {
+    group.appendChild(annotation);
+  }
+
+  const hanzi = document.createElement("span");
+  hanzi.className = "token-hanzi";
+  appendTokenCharacters(hanzi, segment, paragraphIndex, segmentOffset);
+  group.appendChild(hanzi);
+
+  return group;
+}
+
+function appendTokenCharacters(container, segment, paragraphIndex, segmentOffset) {
+  for (let i = 0; i < segment.length; i += 1) {
+    const char = segment[i];
+    const span = document.createElement("span");
+    span.textContent = char;
+    if (isActiveCharacter(paragraphIndex, segmentOffset + i)) {
+      span.className = "active-char";
+    }
+    container.appendChild(span);
+  }
 }
 
 function renderVocabulary() {
@@ -284,24 +393,44 @@ function renderVocabulary() {
 async function ensureTranslations() {
   if (!appState.chapterContent) return;
 
-  const cached = await dbGet("translations", appState.chapterContent.slug);
-  if (cached?.translations?.length) {
-    appState.chapterTranslations = new Map(cached.translations.map((text, index) => [index, text]));
-    return;
-  }
+  const indexes = [...appState.pendingSummaryIndexes];
+  if (!indexes.length) return;
 
-  const paragraphChunks = appState.chapterContent.paragraphs.map(splitForTranslation);
+  const paragraphs = indexes.map((index) => appState.chapterContent.paragraphs[index]);
+  const paragraphChunks = paragraphs.map(splitForTranslation);
   const flatChunks = paragraphChunks.flat();
   const chunkTranslations = await translateMany(flatChunks);
 
   let cursor = 0;
-  const translations = paragraphChunks.map((chunks) => {
-    const joined = chunkTranslations.slice(cursor, cursor + chunks.length).filter(Boolean).join(" ");
-    cursor += chunks.length;
-    return joined;
-  });
+  for (let position = 0; position < indexes.length; position += 1) {
+    const chunkCount = paragraphChunks[position].length;
+    const joined = chunkTranslations.slice(cursor, cursor + chunkCount).filter(Boolean).join(" ");
+    cursor += chunkCount;
+    if (joined) {
+      appState.chapterTranslations.set(indexes[position], joined);
+    }
+  }
 
-  appState.chapterTranslations = new Map(translations.map((text, index) => [index, text]));
+  appState.pendingSummaryIndexes.clear();
+  await saveTranslationCache();
+}
+
+async function loadTranslationCache() {
+  if (!appState.chapterContent) return;
+  const cached = await dbGet("translations", appState.chapterContent.slug);
+  if (cached?.translations?.length) {
+    appState.chapterTranslations = new Map(cached.translations.map((text, index) => [index, text]));
+  } else {
+    appState.chapterTranslations = new Map();
+  }
+}
+
+async function saveTranslationCache() {
+  if (!appState.chapterContent) return;
+  const translations = [];
+  for (let index = 0; index < appState.chapterContent.paragraphs.length; index += 1) {
+    translations.push(appState.chapterTranslations.get(index) || "");
+  }
   await dbPut("translations", { slug: appState.chapterContent.slug, translations });
 }
 
@@ -344,6 +473,44 @@ async function ensureVocabulary() {
   }));
 
   await dbPut("vocab", { slug: appState.chapterContent.slug, items: appState.vocabulary });
+}
+
+async function loadGlossCache() {
+  if (!appState.chapterContent) return;
+
+  const cached = await dbGet("wordGlosses", appState.chapterContent.slug);
+  if (cached?.items?.length) {
+    appState.wordGlosses = new Map(cached.items.map((item) => [item.word, item.english]));
+  } else {
+    appState.wordGlosses = new Map();
+  }
+}
+
+async function ensureWordGlosses(words) {
+  if (!appState.chapterContent || !words?.length) return;
+
+  const missingTokens = words.filter(
+    (word) => word && !appState.wordGlosses.has(word) && !appState.missingGlosses.has(word)
+  );
+  if (!missingTokens.length) return;
+
+  const translations = await translateMany(missingTokens);
+  for (let index = 0; index < missingTokens.length; index += 1) {
+    const word = missingTokens[index];
+    const english = normalizeGloss(translations[index]);
+    if (english) {
+      appState.wordGlosses.set(word, english);
+      appState.missingGlosses.delete(word);
+    } else {
+      appState.missingGlosses.add(word);
+    }
+  }
+
+  const items = [...appState.wordGlosses.entries()].map(([word, english]) => ({
+    word,
+    english
+  }));
+  await dbPut("wordGlosses", { slug: appState.chapterContent.slug, items });
 }
 
 function startNarration() {
@@ -389,15 +556,27 @@ function speakFromIndex(index) {
     appState.audio.sentenceIndex = index;
     appState.audio.status = "playing";
     persistAudioState();
+    setNarrationPosition(index, 0);
+    startNarrationTimer(index, sentence.text, utterance.rate);
     updateAudioStatus(sentence.text);
+  };
+  utterance.onboundary = (event) => {
+    if (typeof event.charIndex === "number") {
+      stopNarrationTimer();
+      setNarrationPosition(index, event.charIndex);
+    }
   };
   utterance.onend = () => {
     if (appState.speech.stopped) return;
+    stopNarrationTimer();
+    clearNarrationPosition();
     appState.audio.sentenceIndex = index + 1;
     persistAudioState();
     speakFromIndex(index + 1);
   };
   utterance.onerror = () => {
+    stopNarrationTimer();
+    clearNarrationPosition();
     appState.audio.status = "idle";
     persistAudioState();
     updateAudioStatus();
@@ -410,9 +589,35 @@ function speakFromIndex(index) {
 function pauseNarration() {
   if (!("speechSynthesis" in window)) return;
   speechSynthesis.pause();
+  stopNarrationTimer();
   appState.audio.status = "paused";
   persistAudioState();
   updateAudioStatus();
+}
+
+async function skipNarrationChapter(direction) {
+  if (!appState.activeChapter) return;
+
+  const currentIndex = appState.chapters.findIndex((chapter) => chapter.slug === appState.activeChapter.slug);
+  if (currentIndex < 0) return;
+
+  const nextIndex = currentIndex + direction;
+  if (nextIndex < 0 || nextIndex >= appState.chapters.length) {
+    elements.audioStatus.textContent =
+      direction > 0 ? "You are already at the last chapter." : "You are already at the first chapter.";
+    return;
+  }
+
+  const nextChapter = appState.chapters[nextIndex];
+  appState.audio.chapterSlug = nextChapter.slug;
+  appState.audio.sentenceIndex = 0;
+  appState.audio.status = "idle";
+  persistAudioState();
+
+  appState.pdfPage = approximatePdfPage(nextChapter.index);
+  updatePdfFrame();
+  await loadChapter(nextChapter.slug);
+  startNarration();
 }
 
 function stopNarration(silent = false) {
@@ -420,6 +625,8 @@ function stopNarration(silent = false) {
     appState.speech.stopped = true;
     speechSynthesis.cancel();
   }
+  stopNarrationTimer();
+  clearNarrationPosition();
   appState.audio.status = "idle";
   persistAudioState();
   if (!silent) updateAudioStatus();
@@ -449,16 +656,92 @@ function updateAudioStatus(currentSentence = "") {
 
 function buildSentences(paragraphs) {
   const sentences = [];
-  for (const paragraph of paragraphs) {
-    const parts = paragraph
-      .split(/(?<=[。！？!?；;])/)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    for (const text of parts) {
-      sentences.push({ text });
+  for (let paragraphIndex = 0; paragraphIndex < paragraphs.length; paragraphIndex += 1) {
+    const paragraph = paragraphs[paragraphIndex];
+    const parts = paragraph.match(/[^。！？!?；;]+[。！？!?；;]?/g) || [];
+    let searchOffset = 0;
+    for (const part of parts) {
+      const text = part.trim();
+      if (!text) continue;
+      const start = paragraph.indexOf(text, searchOffset);
+      const safeStart = start >= 0 ? start : searchOffset;
+      const end = safeStart + text.length;
+      searchOffset = end;
+      sentences.push({ text, paragraphIndex, start: safeStart, end });
     }
   }
   return sentences;
+}
+
+function setNarrationPosition(sentenceIndex, charIndex) {
+  const previousParagraphIndex = appState.speech.activeParagraphIndex;
+  const sentence = appState.speech.sentences[sentenceIndex];
+  if (!sentence) return;
+
+  appState.speech.activeSentenceIndex = sentenceIndex;
+  appState.speech.activeCharIndex = charIndex;
+  appState.speech.activeParagraphIndex = sentence.paragraphIndex;
+  refreshNarrationParagraph(previousParagraphIndex);
+  refreshNarrationParagraph(sentence.paragraphIndex);
+}
+
+function startNarrationTimer(sentenceIndex, text, rate = 1) {
+  stopNarrationTimer();
+
+  const hanziChars = [...text].filter((char) => /[\u3400-\u9fff]/.test(char)).length;
+  if (!hanziChars) return;
+
+  const charsPerSecond = Math.max(2.5, 4.5 * rate);
+  const durationMs = Math.max(900, (hanziChars / charsPerSecond) * 1000);
+
+  appState.speech.charTimerStartedAt = performance.now();
+  appState.speech.sentenceDurationMs = durationMs;
+
+  appState.speech.charTimer = window.setInterval(() => {
+    if (appState.audio.status !== "playing") return;
+
+    const sentence = appState.speech.sentences[sentenceIndex];
+    if (!sentence) {
+      stopNarrationTimer();
+      return;
+    }
+
+    const elapsed = performance.now() - appState.speech.charTimerStartedAt;
+    const ratio = Math.min(0.999, elapsed / durationMs);
+    const approxIndex = Math.floor(ratio * Math.max(1, sentence.text.length));
+    setNarrationPosition(sentenceIndex, approxIndex);
+  }, 70);
+}
+
+function stopNarrationTimer() {
+  if (appState.speech.charTimer) {
+    clearInterval(appState.speech.charTimer);
+    appState.speech.charTimer = null;
+  }
+}
+
+function clearNarrationPosition() {
+  const previousParagraphIndex = appState.speech.activeParagraphIndex;
+  appState.speech.activeSentenceIndex = -1;
+  appState.speech.activeCharIndex = -1;
+  appState.speech.activeParagraphIndex = -1;
+  refreshNarrationParagraph(previousParagraphIndex);
+}
+
+function isActiveCharacter(paragraphIndex, paragraphCharIndex) {
+  if (appState.speech.activeSentenceIndex < 0) return false;
+  const sentence = appState.speech.sentences[appState.speech.activeSentenceIndex];
+  if (!sentence || sentence.paragraphIndex !== paragraphIndex) return false;
+  const activeParagraphCharIndex = sentence.start + appState.speech.activeCharIndex;
+  return activeParagraphCharIndex === paragraphCharIndex;
+}
+
+function refreshNarrationParagraph(paragraphIndex) {
+  if (paragraphIndex == null || paragraphIndex < 0) return;
+  const block = elements.storyContent.querySelector(`.paragraph-block[data-index="${paragraphIndex}"]`);
+  const paragraph = appState.chapterContent?.paragraphs?.[paragraphIndex];
+  if (!block || !paragraph) return;
+  renderParagraphBlock(block, paragraph, paragraphIndex);
 }
 
 function updatePdfFrame() {
@@ -490,6 +773,136 @@ function persistAudioState() {
   persistJson("wm-audio", appState.audio);
 }
 
+function setupParagraphObserver() {
+  if (appState.paragraphObserver) {
+    appState.paragraphObserver.disconnect();
+  }
+
+  if (typeof IntersectionObserver === "undefined" || !appState.chapterContent) {
+    return;
+  }
+
+  appState.paragraphObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const index = Number(entry.target.dataset.index);
+        if (appState.settings.showGloss || appState.settings.showHover) {
+          queueParagraphGlosses(index);
+        }
+        if (appState.settings.showEnglish) {
+          queueParagraphSummary(index);
+        }
+      }
+    },
+    {
+      root: null,
+      rootMargin: "300px 0px 300px 0px",
+      threshold: 0.01
+    }
+  );
+
+  for (const block of elements.storyContent.querySelectorAll(".paragraph-block")) {
+    appState.paragraphObserver.observe(block);
+  }
+}
+
+function scheduleVisibleGlossLoad() {
+  if (!(appState.settings.showGloss || appState.settings.showHover)) return;
+  for (const block of elements.storyContent.querySelectorAll(".paragraph-block")) {
+    const rect = block.getBoundingClientRect();
+    if (rect.bottom >= -200 && rect.top <= window.innerHeight + 200) {
+      queueParagraphGlosses(Number(block.dataset.index));
+    }
+  }
+}
+
+function scheduleVisibleSummaryLoad() {
+  if (!appState.settings.showEnglish || !appState.chapterContent) return;
+  for (const block of elements.storyContent.querySelectorAll(".paragraph-block")) {
+    const rect = block.getBoundingClientRect();
+    if (rect.bottom >= -200 && rect.top <= window.innerHeight + 200) {
+      queueParagraphSummary(Number(block.dataset.index));
+    }
+  }
+}
+
+function queueParagraphGlosses(index) {
+  const paragraph = appState.chapterContent?.paragraphs?.[index];
+  if (!paragraph) return;
+
+  for (const token of collectGlossTokens([paragraph])) {
+    if (!appState.wordGlosses.has(token) && !appState.missingGlosses.has(token)) {
+      appState.glossQueue.add(token);
+    }
+  }
+
+  if (!appState.glossQueue.size || appState.glossFlushTimer) return;
+  appState.glossFlushTimer = setTimeout(flushGlossQueue, 120);
+}
+
+function queueParagraphSummary(index) {
+  if (appState.chapterTranslations.has(index) || appState.pendingSummaryIndexes.has(index)) return;
+  appState.pendingSummaryIndexes.add(index);
+  appState.summaryQueue.add(index);
+  if (appState.summaryFlushTimer) return;
+  appState.summaryFlushTimer = setTimeout(flushSummaryQueue, 120);
+}
+
+async function flushGlossQueue() {
+  const words = [...appState.glossQueue].slice(0, 40);
+  appState.glossQueue = new Set([...appState.glossQueue].slice(words.length));
+  appState.glossFlushTimer = null;
+
+  if (!words.length) return;
+
+  try {
+    await ensureWordGlosses(words);
+    refreshVisibleParagraphs();
+  } catch {
+    elements.chapterMeta.textContent = `${appState.chapterContent?.paragraphs?.length || 0} reading sections · Word gloss unavailable`;
+  }
+
+  if (appState.glossQueue.size) {
+    appState.glossFlushTimer = setTimeout(flushGlossQueue, 120);
+  }
+}
+
+async function flushSummaryQueue() {
+  const indexes = [...appState.summaryQueue].slice(0, 8);
+  appState.summaryQueue = new Set([...appState.summaryQueue].slice(indexes.length));
+  appState.summaryFlushTimer = null;
+
+  if (!indexes.length) return;
+
+  appState.pendingSummaryIndexes = new Set(indexes);
+
+  try {
+    await ensureTranslations();
+    refreshVisibleParagraphs();
+  } catch {
+    for (const index of indexes) {
+      appState.pendingSummaryIndexes.delete(index);
+    }
+    elements.chapterMeta.textContent = `${appState.chapterContent?.paragraphs?.length || 0} reading sections · English unavailable`;
+  }
+
+  if (appState.summaryQueue.size) {
+    appState.summaryFlushTimer = setTimeout(flushSummaryQueue, 120);
+  }
+}
+
+function refreshVisibleParagraphs() {
+  for (const block of elements.storyContent.querySelectorAll(".paragraph-block")) {
+    const rect = block.getBoundingClientRect();
+    if (rect.bottom < -150 || rect.top > window.innerHeight + 150) continue;
+    const index = Number(block.dataset.index);
+    const paragraph = appState.chapterContent?.paragraphs?.[index];
+    if (!paragraph) continue;
+    renderParagraphBlock(block, paragraph, index);
+  }
+}
+
 function restoreParagraphPosition() {
   if (
     !appState.bookmark ||
@@ -516,11 +929,15 @@ async function translateMany(texts) {
   const output = [];
   for (let index = 0; index < texts.length; index += 32) {
     const batch = texts.slice(index, index + 32);
-    const response = await fetchJson("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ texts: batch })
-    });
-    output.push(...response.translations);
+    try {
+      const response = await fetchJson("/api/translate", {
+        method: "POST",
+        body: JSON.stringify({ texts: batch })
+      });
+      output.push(...response.translations);
+    } catch {
+      output.push(...batch.map(() => ""));
+    }
   }
   return output;
 }
@@ -604,18 +1021,52 @@ function segmentText(text) {
   }));
 }
 
+function collectGlossTokens(paragraphs) {
+  const blocked = new Set(["一个", "两个", "说道", "这里", "如今", "只见", "不是", "不知"]);
+  const tokenSet = new Set();
+
+  for (const paragraph of paragraphs) {
+    for (const { segment, isWordLike } of segmentText(paragraph)) {
+      const clean = segment.trim();
+      if (!isWordLike) continue;
+      if (!/^[\u3400-\u9fff]{1,4}$/.test(clean)) continue;
+      if (blocked.has(clean)) continue;
+      tokenSet.add(clean);
+    }
+  }
+
+  return [...tokenSet];
+}
+
+function normalizeGloss(value) {
+  const text = `${value || ""}`.trim();
+  if (!text) return "";
+  if (/^[?.!\s]+$/.test(text)) return "";
+  if (/^\?+$/.test(text)) return "";
+  return text;
+}
+
 function openDb() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
       resolve();
       return;
     }
-    const request = indexedDB.open("water-margin-reader", 1);
+    const request = indexedDB.open("water-margin-reader", 2);
     request.onupgradeneeded = () => {
       const database = request.result;
-      database.createObjectStore("chapters", { keyPath: "slug" });
-      database.createObjectStore("translations", { keyPath: "slug" });
-      database.createObjectStore("vocab", { keyPath: "slug" });
+      if (!database.objectStoreNames.contains("chapters")) {
+        database.createObjectStore("chapters", { keyPath: "slug" });
+      }
+      if (!database.objectStoreNames.contains("translations")) {
+        database.createObjectStore("translations", { keyPath: "slug" });
+      }
+      if (!database.objectStoreNames.contains("vocab")) {
+        database.createObjectStore("vocab", { keyPath: "slug" });
+      }
+      if (!database.objectStoreNames.contains("wordGlosses")) {
+        database.createObjectStore("wordGlosses", { keyPath: "slug" });
+      }
     };
     request.onsuccess = () => {
       db = request.result;

@@ -24,6 +24,7 @@ body {
     radial-gradient(circle at top left, rgba(194, 126, 82, 0.18), transparent 28%),
     radial-gradient(circle at bottom right, rgba(141, 47, 35, 0.18), transparent 24%),
     linear-gradient(180deg, #f5eedf 0%, #eadeca 100%);
+  padding-bottom: 132px;
 }
 
 button,
@@ -43,11 +44,13 @@ input {
   background: rgba(247, 240, 228, 0.92);
   backdrop-filter: blur(10px);
   overflow: auto;
+  padding-bottom: 160px;
 }
 
 .reader {
   padding: 24px;
   overflow: auto;
+  padding-bottom: 160px;
 }
 
 .brand h1,
@@ -129,6 +132,25 @@ input {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.audio-dock {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 60;
+  max-width: min(720px, calc(100vw - 36px));
+  pointer-events: none;
+}
+
+.audio-panel {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: rgba(250, 243, 229, 0.95);
+  box-shadow: 0 16px 50px rgba(63, 40, 22, 0.18);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
 }
 
 .chapter-list {
@@ -227,19 +249,78 @@ input {
   line-height: 2.2;
 }
 
-.ruby-word {
+.token-group {
   display: inline-flex;
-  margin-right: 0.1em;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: bottom;
+  margin: 0 0.08em;
+  position: relative;
 }
 
-ruby {
-  ruby-position: over;
+.token-annotation {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  margin-bottom: 0.08rem;
 }
 
-rt {
+.token-pinyin,
+.token-gloss {
+  display: block;
+  max-width: 7em;
+  text-align: center;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.token-pinyin {
   color: var(--accent);
-  font-size: 0.62em;
-  letter-spacing: 0.02em;
+  font-size: 0.5em;
+}
+
+.token-gloss {
+  color: #5b4335;
+  font-size: 0.46em;
+}
+
+.token-hanzi {
+  line-height: 1;
+}
+
+.token-hanzi .active-char {
+  font-weight: 800;
+  color: #7c1f14;
+}
+
+.token-group.hover-enabled {
+  cursor: help;
+}
+
+.token-group.hover-enabled::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 0.35rem);
+  transform: translateX(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  background: rgba(42, 32, 25, 0.96);
+  color: #fff7ef;
+  border-radius: 10px;
+  padding: 6px 8px;
+  font-size: 0.42em;
+  line-height: 1.25;
+  white-space: nowrap;
+  z-index: 20;
+}
+
+.token-group.hover-enabled:hover::after {
+  opacity: 1;
 }
 
 .vocab-section {
@@ -326,5 +407,12 @@ rt {
 
   .reader-header {
     padding: 20px;
+  }
+
+  .audio-dock {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
   }
 }

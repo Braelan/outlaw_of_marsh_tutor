@@ -1,0 +1,16 @@
+{
+  "name": "Outlaws of the Marsh Reader",
+  "short_name": "Marsh Reader",
+  "start_url": "/iphone",
+  "display": "standalone",
+  "background_color": "#f7f0e3",
+  "theme_color": "#7f2d1d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
