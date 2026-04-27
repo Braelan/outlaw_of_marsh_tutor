@@ -153,6 +153,49 @@ input {
   pointer-events: auto;
 }
 
+.audio-settings {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.audio-setting {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.audio-setting select,
+.audio-setting input[type="range"] {
+  width: 100%;
+}
+
+.audio-setting select {
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 248, 239, 0.92);
+  color: var(--ink);
+  padding: 0 12px;
+}
+
+.audio-speed-setting {
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+}
+
+.audio-speed-setting span {
+  color: var(--muted);
+}
+
+.audio-speed-setting output {
+  min-width: 3.8rem;
+  text-align: right;
+  color: var(--ink);
+}
+
 .chapter-list {
   display: grid;
   gap: 8px;

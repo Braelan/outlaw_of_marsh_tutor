@@ -112,6 +112,21 @@
               <input id="toggle-gloss" type="checkbox" />
               <span>Show word gloss</span>
             </label>
+            <label class="control-card">
+              <span class="control-label">Narrator</span>
+              <select id="audio-mode">
+                <option value="zh">Chinese only</option>
+                <option value="en">English only</option>
+                <option value="en-zh">English then Chinese</option>
+              </select>
+            </label>
+            <label class="control-card">
+              <span class="control-label">Speed</span>
+              <div class="speed-row">
+                <input id="audio-rate" type="range" min="0.6" max="1.4" step="0.05" />
+                <output id="audio-rate-label" for="audio-rate">0.90x</output>
+              </div>
+            </label>
           </div>
         </section>
       </div>

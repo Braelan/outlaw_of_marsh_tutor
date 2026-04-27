@@ -9,6 +9,7 @@ const appState = {
   activeChapter: null,
   chapterContent: null,
   chapterTranslations: new Map(),
+  sentenceTranslations: new Map(),
   vocabulary: [],
   wordGlosses: new Map(),
   missingGlosses: new Set(),
@@ -17,7 +18,9 @@ const appState = {
   settings: loadJson(storageKeys.settings, {
     showPinyin: true,
     showEnglish: false,
-    showGloss: false
+    showGloss: false,
+    narrationMode: "zh",
+    narrationRate: 0.9
   }),
   bookmark: loadJson(storageKeys.bookmark, null),
   audio: loadJson(storageKeys.audio, {
@@ -46,6 +49,9 @@ const elements = {
   togglePinyin: document.querySelector("#toggle-pinyin"),
   toggleEnglish: document.querySelector("#toggle-english"),
   toggleGloss: document.querySelector("#toggle-gloss"),
+  audioMode: document.querySelector("#audio-mode"),
+  audioRate: document.querySelector("#audio-rate"),
+  audioRateLabel: document.querySelector("#audio-rate-label"),
   saveBookmark: document.querySelector("#save-bookmark"),
   resumeBookmark: document.querySelector("#resume-bookmark"),
   openPdf: document.querySelector("#open-pdf"),
@@ -72,6 +78,9 @@ let db = null;
 elements.togglePinyin.checked = appState.settings.showPinyin;
 elements.toggleEnglish.checked = appState.settings.showEnglish;
 elements.toggleGloss.checked = appState.settings.showGloss;
+elements.audioMode.value = appState.settings.narrationMode;
+elements.audioRate.value = String(appState.settings.narrationRate);
+elements.audioRateLabel.textContent = formatNarrationRate(appState.settings.narrationRate);
 
 init().catch((error) => {
   elements.loadingState.textContent = `Failed to initialize reader: ${error.message}`;
@@ -128,6 +137,17 @@ function bindEvents() {
       await ensureGlossesForChapter();
     }
     renderChapterContent();
+  });
+
+  elements.audioMode.addEventListener("change", () => {
+    appState.settings.narrationMode = elements.audioMode.value;
+    persistJson(storageKeys.settings, appState.settings);
+  });
+
+  elements.audioRate.addEventListener("input", () => {
+    appState.settings.narrationRate = Number(elements.audioRate.value);
+    elements.audioRateLabel.textContent = formatNarrationRate(appState.settings.narrationRate);
+    persistJson(storageKeys.settings, appState.settings);
   });
 
   elements.saveBookmark.addEventListener("click", () => saveBookmark());
@@ -189,6 +209,7 @@ async function loadChapter(slug) {
   elements.chapterMeta.textContent = `${chapter.paragraphs.length} reading sections`;
 
   await loadTranslationCache();
+  await loadSentenceTranslationCache();
   await loadGlossCache();
 
   if (appState.settings.showEnglish) {
@@ -387,6 +408,45 @@ async function saveTranslationCache() {
   await dbPut("translations", { slug: appState.chapterContent.slug, translations });
 }
 
+async function loadSentenceTranslationCache() {
+  if (!appState.chapterContent) return;
+  const cached = await dbGet("sentenceTranslations", appState.chapterContent.slug);
+  if (cached?.translations?.length) {
+    appState.sentenceTranslations = new Map(cached.translations.map((text, index) => [index, text]));
+  } else {
+    appState.sentenceTranslations = new Map();
+  }
+}
+
+async function saveSentenceTranslationCache() {
+  if (!appState.chapterContent) return;
+  const sentences = buildSentences(appState.chapterContent.paragraphs);
+  const translations = sentences.map((_, index) => appState.sentenceTranslations.get(index) || "");
+  await dbPut("sentenceTranslations", { slug: appState.chapterContent.slug, translations });
+}
+
+async function ensureSentenceTranslations(indexes) {
+  if (!appState.chapterContent || !indexes?.length) return;
+
+  const missingIndexes = indexes.filter((index) => !appState.sentenceTranslations.get(index));
+  if (!missingIndexes.length) return;
+
+  const sentences = buildSentences(appState.chapterContent.paragraphs);
+  const texts = missingIndexes.map((index) => sentences[index]?.text || "").filter(Boolean);
+  if (!texts.length) return;
+
+  const translations = await translateMany(texts);
+  let cursor = 0;
+  for (const index of missingIndexes) {
+    const sentence = sentences[index];
+    if (!sentence?.text) continue;
+    appState.sentenceTranslations.set(index, translations[cursor] || "");
+    cursor += 1;
+  }
+
+  await saveSentenceTranslationCache();
+}
+
 async function ensureVocabulary() {
   if (!appState.chapterContent) return;
 
@@ -480,7 +540,7 @@ async function ensureGlossesForChapter() {
   await dbPut("wordGlosses", { slug: appState.chapterContent.slug, items });
 }
 
-function startNarration() {
+async function startNarration() {
   if (!("speechSynthesis" in window) || !appState.chapterContent) {
     elements.audioStatus.textContent = "Speech synthesis is not available in this browser.";
     return;
@@ -497,16 +557,25 @@ function startNarration() {
   speechSynthesis.cancel();
   appState.speech.stopped = false;
   appState.speech.sentences = buildSentences(appState.chapterContent.paragraphs);
+  if (requiresEnglishNarration()) {
+    const sentenceIndexes = appState.speech.sentences.map((_, index) => index);
+    try {
+      await ensureSentenceTranslations(sentenceIndexes);
+    } catch {
+      elements.audioStatus.textContent = "English narration is unavailable right now.";
+      return;
+    }
+  }
 
   if (appState.audio.chapterSlug !== appState.chapterContent.slug) {
     appState.audio.sentenceIndex = 0;
   }
 
   appState.audio.chapterSlug = appState.chapterContent.slug;
-  speakFromIndex(appState.audio.sentenceIndex || 0);
+  void speakFromIndex(appState.audio.sentenceIndex || 0);
 }
 
-function speakFromIndex(index) {
+async function speakFromIndex(index) {
   if (index >= appState.speech.sentences.length) {
     stopNarration();
     elements.audioStatus.textContent = "Narration finished for this chapter.";
@@ -514,22 +583,41 @@ function speakFromIndex(index) {
   }
 
   const sentence = appState.speech.sentences[index];
-  const utterance = new SpeechSynthesisUtterance(sentence.text);
-  utterance.lang = "zh-CN";
-  utterance.rate = 0.92;
+  const segments = buildNarrationSegments(sentence, index);
+  if (!segments.length) {
+    appState.audio.sentenceIndex = index + 1;
+    persistAudioState();
+    void speakFromIndex(index + 1);
+    return;
+  }
+
+  speakSegment(index, segments, 0);
+}
+
+function speakSegment(sentenceIndex, segments, segmentIndex) {
+  const segment = segments[segmentIndex];
+  if (!segment) {
+    appState.audio.sentenceIndex = sentenceIndex + 1;
+    persistAudioState();
+    void speakFromIndex(sentenceIndex + 1);
+    return;
+  }
+
+  const utterance = new SpeechSynthesisUtterance(segment.text);
+  utterance.lang = segment.lang;
+  utterance.rate = appState.settings.narrationRate;
   utterance.pitch = 1;
+  applyVoicePreference(utterance, segment.lang);
   utterance.onstart = () => {
     appState.audio.chapterSlug = appState.chapterContent.slug;
-    appState.audio.sentenceIndex = index;
+    appState.audio.sentenceIndex = sentenceIndex;
     appState.audio.status = "playing";
     persistAudioState();
-    updateAudioStatus(sentence.text);
+    updateAudioStatus(segment.text);
   };
   utterance.onend = () => {
     if (appState.speech.stopped) return;
-    appState.audio.sentenceIndex = index + 1;
-    persistAudioState();
-    speakFromIndex(index + 1);
+    speakSegment(sentenceIndex, segments, segmentIndex + 1);
   };
   utterance.onerror = () => {
     appState.audio.status = "idle";
@@ -587,7 +675,7 @@ function updateAudioStatus(currentSentence = "") {
   const saved = appState.audio;
   if (saved.status === "playing") {
     elements.audioStatus.textContent = currentSentence
-      ? `Narrating: ${truncate(currentSentence, 42)}`
+      ? `Narrating (${describeNarrationMode()}): ${truncate(currentSentence, 42)}`
       : "Narration is playing.";
     return;
   }
@@ -603,6 +691,44 @@ function updateAudioStatus(currentSentence = "") {
   }
 
   elements.audioStatus.textContent = "Narration is idle.";
+}
+
+function requiresEnglishNarration() {
+  return appState.settings.narrationMode === "en" || appState.settings.narrationMode === "en-zh";
+}
+
+function buildNarrationSegments(sentence, sentenceIndex) {
+  const mode = appState.settings.narrationMode;
+  const english = (appState.sentenceTranslations.get(sentenceIndex) || "").trim();
+  const segments = [];
+
+  if (mode === "en") {
+    if (english) {
+      segments.push({ text: english, lang: "en-US" });
+    }
+    return segments;
+  }
+
+  if (mode === "en-zh" && english) {
+    segments.push({ text: english, lang: "en-US" });
+  }
+
+  segments.push({ text: sentence.text, lang: "zh-CN" });
+  return segments;
+}
+
+function describeNarrationMode() {
+  if (appState.settings.narrationMode === "en") return "English";
+  if (appState.settings.narrationMode === "en-zh") return "English then Chinese";
+  return "Chinese";
+}
+
+function applyVoicePreference(utterance, lang) {
+  const voices = speechSynthesis.getVoices();
+  const voice = voices.find((entry) => entry.lang === lang) || voices.find((entry) => entry.lang?.startsWith(lang.slice(0, 2)));
+  if (voice) {
+    utterance.voice = voice;
+  }
 }
 
 function buildSentences(paragraphs) {
@@ -742,6 +868,10 @@ function truncate(text, length) {
   return text.length > length ? `${text.slice(0, length - 1)}...` : text;
 }
 
+function formatNarrationRate(value) {
+  return `${Number(value).toFixed(2)}x`;
+}
+
 function loadJson(key, fallback) {
   try {
     const value = localStorage.getItem(key);
@@ -800,7 +930,7 @@ function openDb() {
       resolve();
       return;
     }
-    const request = indexedDB.open("water-margin-reader-iphone", 1);
+    const request = indexedDB.open("water-margin-reader-iphone", 2);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains("chapters")) {
@@ -814,6 +944,9 @@ function openDb() {
       }
       if (!database.objectStoreNames.contains("wordGlosses")) {
         database.createObjectStore("wordGlosses", { keyPath: "slug" });
+      }
+      if (!database.objectStoreNames.contains("sentenceTranslations")) {
+        database.createObjectStore("sentenceTranslations", { keyPath: "slug" });
       }
     };
     request.onsuccess = () => {

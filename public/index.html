@@ -92,6 +92,21 @@
 
     <div class="audio-dock">
       <div class="audio-panel">
+        <div class="audio-settings">
+          <label class="audio-setting">
+            <span>Narrator</span>
+            <select id="audio-mode">
+              <option value="zh">Chinese only</option>
+              <option value="en">English only</option>
+              <option value="en-zh">English then Chinese</option>
+            </select>
+          </label>
+          <label class="audio-setting audio-speed-setting">
+            <span>Speed</span>
+            <input id="audio-rate" type="range" min="0.6" max="1.4" step="0.05" />
+            <output id="audio-rate-label" for="audio-rate">0.90x</output>
+          </label>
+        </div>
         <div class="audio-row">
           <button id="audio-prev-chapter" class="secondary-button" type="button">Prev Chapter</button>
           <button id="audio-play" class="primary-button" type="button">Play</button>
